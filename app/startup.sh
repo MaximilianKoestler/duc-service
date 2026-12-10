@@ -5,12 +5,10 @@ set -euo pipefail
 LOG_FILE="${DUC_LOG_FILE:-/var/log/duc.log}"
 touch "$LOG_FILE"
 
-echo "Starting initial recursive scan"
-echo "This may take a while..."
-echo "Now: $(date)"
-/scan.sh || echo "Initial scan failed (exit $?)" | tee -a "$LOG_FILE"
-echo "Now: $(date)"
-echo "Scan complete"
+# In the background, so the web UI serves the existing index at once; scan.sh's lock keeps it
+# from overlapping a scheduled or manual scan.
+echo "Starting initial recursive scan in the background (now: $(date))"
+/scan.sh &
 
 # Basic validation for SCHEDULE (5 fields). If invalid, fallback to midnight.
 if ! echo "$SCHEDULE" | awk 'NF==5' >/dev/null 2>&1; then

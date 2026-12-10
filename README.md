@@ -26,6 +26,7 @@ A cron-expression that determines when an automatic scan is started.
 
 ## Web Endpoints
 - `/duc.cgi` provides a web gui to explore the disk usage
+- `/treemap.html` shows the disk usage as a zoomable treemap, coloured by file type
 - `/manual_scan.cgi` queues a manual scan
 - `/log.cgi` displays the log output from the last scan
 

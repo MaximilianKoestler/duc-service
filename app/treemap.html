@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>duc treemap</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; font-family: arial, sans-serif; font-size: 12px; }
+  #header {
+    padding: 6px 10px; background: #f4f4f4; border-bottom: 1px solid #bbb;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  }
+  #crumbs { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #crumbs a { color: #06c; cursor: pointer; text-decoration: none; }
+  #crumbs a:hover { text-decoration: underline; }
+  #crumbs .sep { color: #888; margin: 0 2px; }
+  #scaninfo { color: #555; white-space: nowrap; }
+  label { color: #444; }
+  select { font-size: 12px; }
+  #status { color: #666; min-width: 160px; text-align: right; }
+  #progress {
+    position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 20;
+    overflow: hidden; display: none; pointer-events: none;
+  }
+  #progress.active { display: block; }
+  #progress::before {
+    content: ''; position: absolute; height: 100%; width: 40%; left: -40%;
+    background: #06c; animation: progress-slide 1.1s ease-in-out infinite;
+  }
+  @keyframes progress-slide {
+    0%   { left: -40%; width: 40%; }
+    50%  { left: 30%;  width: 50%; }
+    100% { left: 100%; width: 40%; }
+  }
+  a.toplink { color: #06c; text-decoration: none; }
+  a.toplink:hover { text-decoration: underline; }
+  #map { width: 100%; height: calc(100% - 32px); }
+  rect.tile { stroke-width: 1; }
+  rect.parent { fill: #fff; stroke: #888; }
+  rect.tile-overlay { fill: transparent; cursor: pointer; stroke: transparent; stroke-width: 2; }
+  rect.tile-overlay:hover { stroke: #000; }
+  text.label, text.size { pointer-events: none; }
+  text.label { fill: #000; font-size: 11px; }
+  text.size  { fill: #444; font-size: 10px; }
+  text.parentLabel { fill: #222; font-size: 11px; font-weight: 600; pointer-events: none; }
+  #tooltip {
+    position: absolute; pointer-events: none; background: #fff; border: 1px solid #333;
+    padding: 4px 6px; font-size: 11px; display: none; white-space: nowrap; z-index: 10;
+    max-width: 80ch; overflow: hidden; text-overflow: ellipsis;
+  }
+  #legend {
+    position: absolute; right: 10px; bottom: 10px; background: rgba(255,255,255,0.92);
+    border: 1px solid #bbb; padding: 4px 6px; font-size: 10px;
+    display: none; column-count: 2; column-gap: 12px;
+  }
+  #legend .swatch { display: inline-block; width: 10px; height: 10px; vertical-align: middle; margin-right: 4px; border: 1px solid #888; }
+</style>
+</head>
+<body>
+<div id="progress"></div>
+<div id="header">
+  <div id="crumbs"></div>
+  <div id="scaninfo"></div>
+  <label>levels
+    <select id="levels">
+      <option value="1">1</option>
+      <option value="2">2</option>
+      <option value="3" selected>3</option>
+      <option value="4">4</option>
+      <option value="5">5</option>
+    </select>
+  </label>
+  <label>color
+    <select id="colorBy">
+      <option value="container" selected>container</option>
+      <option value="type">file type</option>
+    </select>
+  </label>
+  <a class="toplink" href="/duc.cgi?cmd=index&amp;path=/scan">sunburst</a>
+  <div id="status"></div>
+</div>
+<div id="map"></div>
+<div id="tooltip"></div>
+<div id="legend"></div>
+<script src="d3.min.js"></script>
+<script>
+const PARENT_BAND = 14;
+const MIN_LEGIBLE = 24;
+
+const tooltip   = document.getElementById('tooltip');
+const mapDiv    = document.getElementById('map');
+const crumbs    = document.getElementById('crumbs');
+const scaninfo  = document.getElementById('scaninfo');
+const status    = document.getElementById('status');
+const progress  = document.getElementById('progress');
+const levelsSel = document.getElementById('levels');
+const colorSel  = document.getElementById('colorBy');
+const legend    = document.getElementById('legend');
+
+let currentPath   = '/scan';
+let currentLevels = 3;
+let lastData = null;
+
+// File-type categorization. Key on lowercased final extension.
+// Multi-part extensions (e.g. tar.gz) are checked first.
+const TYPE_CATEGORIES = [
+  { key: 'directory', color: '#cccccc', label: 'directory',
+    match: (name, type) => type === 'dir' },
+  { key: 'symlink',   color: '#dddddd', label: 'symlink',
+    match: (name, type) => type === 'link' },
+  { key: 'video',     color: '#e57373', label: 'video',
+    exts: ['mp4','mov','mkv','avi','m4v','mpg','mpeg','m2v','webm','wmv','flv','m2ts','mts','m2t','ts','vob','3gp','asf','rm','rmvb','f4v','ogv','braw','lrv','zoom','divx','p4b','fcpevent'] },
+  { key: 'audio',     color: '#ffb74d', label: 'audio',
+    exts: ['mp3','flac','wav','m4a','m4b','ogg','opus','aac','alac','wma','aiff','aif','aifc','dsf','dff','ape','mid','midi','mpc','dts'] },
+  { key: 'image',     color: '#ffd54f', label: 'image',
+    exts: ['jpg','jpeg','png','gif','bmp','tiff','tif','raw','heic','heif','webp','psd','psb','dng','arw','cr2','cr3','nef','rw2','rwl','raf','srw','orf','pef','sr2','x3f','3fr','erf','kdc','rwz','nrw','mrw','xmp','thm','svg','ico','bif','lrprev','lrmprev','lrfprev','lrcat'] },
+  { key: 'document',  color: '#81c784', label: 'document',
+    exts: ['pdf','doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp','rtf','txt','md','log','epub','mobi','azw3','pages','numbers','keynote','key','indd','lit','cbr','cbz','srt','sub','kmz'] },
+  { key: 'archive',   color: '#64b5f6', label: 'archive',
+    exts: ['zip','tar','gz','tgz','bz2','tbz','tbz2','xz','7z','rar','zst','tar.gz','tar.bz2','tar.xz'] },
+  { key: 'code',      color: '#ba68c8', label: 'code/config',
+    exts: ['py','js','ts','jsx','tsx','c','cpp','cc','h','hpp','java','go','rs','rb','sh','bash','zsh','php','pl','swift','kt','html','htm','css','scss','sass','less','json','xml','yaml','yml','toml','ini','conf','cfg','sql','vim','lua','dart','r'] },
+  { key: 'diskimage', color: '#4dd0e1', label: 'disk image',
+    exts: ['iso','img','vmdk','vdi','ova','ovf','qcow2','dmg','vhd','vhdx'] },
+  { key: 'database',  color: '#f06292', label: 'database',
+    exts: ['db','sqlite','sqlite3','mdb','accdb'] },
+  { key: 'binary',    color: '#a1887f', label: 'binary/exec',
+    exts: ['exe','dll','so','dylib','o','a','lib','class','jar','war','deb','rpm','msi','pkg','app'] },
+  { key: 'font',      color: '#90a4ae', label: 'font',
+    exts: ['ttf','otf','woff','woff2','eot'] },
+];
+const EXT_LOOKUP = (() => {
+  const m = new Map();
+  for (const cat of TYPE_CATEGORIES) {
+    if (cat.exts) for (const e of cat.exts) m.set(e, cat);
+  }
+  return m;
+})();
+const OTHER = { key: 'other', color: '#bdbdbd', label: 'other' };
+
+function categoryFor(name, type) {
+  for (const cat of TYPE_CATEGORIES) {
+    if (cat.match && cat.match(name, type)) return cat;
+  }
+  if (type === 'dir')  return TYPE_CATEGORIES.find(c => c.key === 'directory');
+  if (type === 'link') return TYPE_CATEGORIES.find(c => c.key === 'symlink');
+  const lower = name.toLowerCase();
+  // Multi-part extensions first
+  for (const cat of TYPE_CATEGORIES) {
+    if (!cat.exts) continue;
+    for (const e of cat.exts) {
+      if (e.includes('.') && lower.endsWith('.' + e)) return cat;
+    }
+  }
+  const dot = lower.lastIndexOf('.');
+  if (dot >= 0 && dot < lower.length - 1) {
+    const ext = lower.slice(dot + 1);
+    if (EXT_LOOKUP.has(ext)) return EXT_LOOKUP.get(ext);
+  }
+  return OTHER;
+}
+
+function fmtBytes(n) {
+  if (n < 1024) return n + ' B';
+  const u = ['KB','MB','GB','TB','PB'];
+  let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length-1);
+  return n.toFixed(n < 10 ? 2 : (n < 100 ? 1 : 0)) + ' ' + u[i];
+}
+function fmtInt(n) { return (+n).toLocaleString('en-US'); }
+
+function renderCrumbs(path) {
+  crumbs.innerHTML = '';
+  const parts = path.split('/').filter(Boolean);
+  let acc = '';
+  const root = document.createElement('a');
+  root.textContent = '/';
+  root.onclick = () => load('/scan', currentLevels);
+  crumbs.appendChild(root);
+  parts.forEach((p, i) => {
+    acc += '/' + p;
+    const sep = document.createElement('span');
+    sep.className = 'sep';
+    sep.textContent = i === 0 ? '' : '/';
+    crumbs.appendChild(sep);
+    const a = document.createElement('a');
+    a.textContent = p;
+    const target = acc;
+    a.onclick = () => load(target, currentLevels);
+    crumbs.appendChild(a);
+  });
+}
+
+function renderScanInfo(info) {
+  if (!info || !info.date) { scaninfo.textContent = ''; return; }
+  scaninfo.innerHTML = '<b>last scan</b> ' + info.date + ' ' + info.time
+    + ' &middot; ' + fmtInt(info.files) + ' files'
+    + ' &middot; ' + fmtInt(info.dirs)  + ' dirs'
+    + ' &middot; ' + fmtBytes(info.size);
+}
+
+// Container coloring: hash of immediate child of current root, depth-tinted.
+function colorByContainer(node) {
+  let n = node;
+  while (n.depth > 1) n = n.parent;
+  const name = n.depth === 0 ? '' : n.data.name;
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) & 0xffff;
+  const hue = (h * 137) % 360;
+  const lightness = 0.85 - Math.min(0.30, (node.depth - 1) * 0.06);
+  return d3.hsl(hue, 0.55, lightness).toString();
+}
+function colorByType(node) {
+  return categoryFor(node.data.name, node.data.type).color;
+}
+
+// Render stacked-bar fill for a directory leaf: stripes proportional to
+// each category's byte share, oriented along the longer edge.
+function renderStackedBars(sel, d, W, H) {
+  const breakdown = d.data.breakdown;
+  const items = Object.entries(breakdown)
+    .filter(([, bytes]) => bytes > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([cat, bytes]) => {
+      const def = TYPE_CATEGORIES.find(c => c.key === cat) || OTHER;
+      return { cat, bytes, color: def.color };
+    });
+  const total = items.reduce((a, it) => a + it.bytes, 0);
+  if (!items.length || !total) {
+    sel.append('rect')
+      .attr('class', 'tile leaf')
+      .attr('width', W).attr('height', H)
+      .attr('fill', '#cccccc')
+      .attr('stroke', '#fff');
+    return;
+  }
+  const isWide = W >= H;
+  const span = isWide ? W : H;
+  let pos = 0;
+  items.forEach((it, i) => {
+    const isLast = i === items.length - 1;
+    const sz = isLast ? (span - pos) : span * (it.bytes / total);
+    sel.append('rect')
+      .attr('x', isWide ? pos : 0)
+      .attr('y', isWide ? 0 : pos)
+      .attr('width',  isWide ? sz : W)
+      .attr('height', isWide ? H : sz)
+      .attr('fill', it.color);
+    pos += sz;
+  });
+  // Outer border to match neighboring single-color leaves
+  sel.append('rect')
+    .attr('width', W).attr('height', H)
+    .attr('fill', 'none')
+    .attr('stroke', '#fff');
+}
+function colorFor(node) {
+  return colorSel.value === 'type' ? colorByType(node) : colorByContainer(node);
+}
+
+function renderLegend() {
+  if (colorSel.value !== 'type') { legend.style.display = 'none'; return; }
+  legend.innerHTML = '';
+  for (const cat of TYPE_CATEGORIES.concat([OTHER])) {
+    const row = document.createElement('div');
+    row.innerHTML = `<span class="swatch" style="background:${cat.color}"></span>${cat.label}`;
+    legend.appendChild(row);
+  }
+  legend.style.display = '';
+}
+
+function buildHierarchy(rootName, entries) {
+  const root = { name: rootName, value: 0, type: 'dir', children: [] };
+  const map = new Map();
+  map.set('', root);
+  for (const e of entries) {
+    const idx = e.path.lastIndexOf('/');
+    const parentKey = idx === -1 ? '' : e.path.slice(0, idx);
+    const name = idx === -1 ? e.path : e.path.slice(idx + 1);
+    const node = { name, value: e.value, type: e.type, children: [] };
+    if (e.breakdown) node.breakdown = e.breakdown;
+    map.set(e.path, node);
+    const parent = map.get(parentKey);
+    if (parent) parent.children.push(node);
+    else root.children.push(node);
+  }
+  return root;
+}
+
+// Show the top loading bar only if a load takes longer than this, so that
+// subsecond drilldowns don't flash it.
+const PROGRESS_DELAY_MS = 150;
+let loadSeq = 0;
+let progressTimer = null;
+
+function showProgressSoon() {
+  clearTimeout(progressTimer);
+  progressTimer = setTimeout(() => progress.classList.add('active'), PROGRESS_DELAY_MS);
+}
+function hideProgress() {
+  clearTimeout(progressTimer);
+  progress.classList.remove('active');
+}
+
+async function load(path, levels) {
+  currentPath = path;
+  currentLevels = levels;
+  const seq = ++loadSeq;            // guard against out-of-order responses
+  status.textContent = 'loading…';
+  renderCrumbs(path);
+  showProgressSoon();
+  try {
+    const r = await fetch('treemap.cgi?path=' + encodeURIComponent(path) + '&levels=' + levels);
+    const data = await r.json();
+    if (seq !== loadSeq) return;    // a newer load has superseded this one
+    if (data.error) { status.textContent = 'error: ' + data.error; return; }
+    lastData = data;
+    renderScanInfo(data.info);
+    render(data);
+  } catch (e) {
+    if (seq === loadSeq) status.textContent = 'error: ' + (e && e.message ? e.message : 'request failed');
+  } finally {
+    if (seq === loadSeq) hideProgress();
+  }
+}
+
+function render(data) {
+  const w = mapDiv.clientWidth, h = mapDiv.clientHeight;
+  const tree = buildHierarchy(data.path, data.entries);
+  const root = d3.hierarchy(tree)
+    .sum(d => d.children && d.children.length ? 0 : (+d.value || 0))
+    .sort((a, b) => b.value - a.value);
+
+  d3.treemap()
+    .size([w, h])
+    .paddingOuter(1)
+    .paddingTop(d => (d.depth >= 0 && d.children && d.children.length) ? PARENT_BAND : 0)
+    .paddingInner(1)
+    .round(true)
+    (root);
+
+  function tooSmall(d) {
+    return (d.x1 - d.x0) < MIN_LEGIBLE || (d.y1 - d.y0) < (PARENT_BAND + MIN_LEGIBLE);
+  }
+  function visibleNodes(d, out) {
+    if (d.depth > 0) out.push(d);
+    if (d.children && d.children.length && !tooSmall(d)) {
+      for (const c of d.children) visibleNodes(c, out);
+    }
+    return out;
+  }
+  const nodes = visibleNodes(root, []);
+
+  d3.select('#map').selectAll('*').remove();
+  const svg = d3.select('#map').append('svg').attr('width', w).attr('height', h);
+
+  const cells = svg.selectAll('g').data(nodes).enter().append('g')
+    .attr('transform', d => `translate(${d.x0},${d.y0})`);
+
+  cells.each(function(d) {
+    const sel = d3.select(this);
+    const W = Math.max(0, d.x1 - d.x0);
+    const H = Math.max(0, d.y1 - d.y0);
+    const isParent = d.children && d.children.length && !tooSmall(d);
+
+    if (isParent) {
+      sel.append('rect')
+        .attr('class', 'tile parent')
+        .attr('width', W).attr('height', H);
+    } else if (colorSel.value === 'type'
+               && d.data.type === 'dir'
+               && d.data.breakdown
+               && Object.keys(d.data.breakdown).length) {
+      renderStackedBars(sel, d, W, H);
+    } else {
+      sel.append('rect')
+        .attr('class', 'tile leaf')
+        .attr('width', W).attr('height', H)
+        .attr('fill', colorFor(d))
+        .attr('stroke', '#fff');
+    }
+
+    if (isParent) {
+      if (W >= 40) {
+        sel.append('text')
+          .attr('class', 'parentLabel')
+          .attr('x', 4).attr('y', 11)
+          .text(d.data.name);
+      }
+    } else {
+      if (W >= 50 && H >= 18) {
+        sel.append('text')
+          .attr('class', 'label')
+          .attr('x', 4).attr('y', 14)
+          .text(d.data.name);
+      }
+      if (W >= 60 && H >= 32) {
+        sel.append('text')
+          .attr('class', 'size')
+          .attr('x', 4).attr('y', 28)
+          .text(fmtBytes(d.value));
+      }
+    }
+
+    sel.append('rect')
+      .attr('class', 'tile-overlay')
+      .attr('width', W).attr('height', H);
+  });
+
+  cells
+    .on('mousemove', (e, d) => {
+      tooltip.style.display = 'block';
+      tooltip.style.left = (e.pageX + 12) + 'px';
+      tooltip.style.top  = (e.pageY + 12) + 'px';
+      const fullPath = d.ancestors().reverse().slice(1).map(n => n.data.name).join('/');
+      let extra = '';
+      if (d.data.type === 'dir' && d.data.breakdown) {
+        const total = Object.values(d.data.breakdown).reduce((a,b)=>a+b, 0) || 1;
+        const top = Object.entries(d.data.breakdown)
+          .sort((a,b) => b[1] - a[1]).slice(0, 3)
+          .map(([k,v]) => `${k} ${(v/total*100).toFixed(0)}%`).join(' &middot; ');
+        if (top) extra = '<br>' + top;
+      } else {
+        extra = ' &middot; ' + categoryFor(d.data.name, d.data.type).label;
+      }
+      tooltip.innerHTML = `<b>${currentPath}/${fullPath}</b><br>${fmtBytes(d.value)}${extra}`;
+    })
+    .on('mouseleave', () => { tooltip.style.display = 'none'; })
+    .on('click', (e, d) => {
+      const rel = d.ancestors().reverse().slice(1).map(n => n.data.name).join('/');
+      load(currentPath.replace(/\/$/, '') + '/' + rel, currentLevels);
+    });
+
+  status.textContent = data.entries.length + ' entries · '
+    + nodes.filter(d => !(d.children && d.children.length && !tooSmall(d))).length + ' tiles · '
+    + fmtBytes(root.value);
+  renderLegend();
+}
+
+levelsSel.addEventListener('change', () => load(currentPath, +levelsSel.value));
+colorSel.addEventListener('change', () => { if (lastData) render(lastData); });
+window.addEventListener('resize', () => { if (lastData) render(lastData); });
+load('/scan', currentLevels);
+</script>
+</body>
+</html>

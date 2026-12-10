@@ -32,7 +32,8 @@ cron
 
 echo "Launching webserver"
 rm -f /var/run/fcgiwrap.socket
-nohup fcgiwrap -s unix:/var/run/fcgiwrap.socket &
+# Four workers, so a slow treemap.cgi call doesn't hold up the other pages.
+nohup fcgiwrap -c 4 -s unix:/var/run/fcgiwrap.socket &
 while ! [ -S /var/run/fcgiwrap.socket ]; do sleep .2; done
 chmod 777 /var/run/fcgiwrap.socket
 test -f nohup.out && rm -f ./nohup.out

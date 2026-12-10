@@ -68,6 +68,9 @@ COPY app/ducrc /etc/ducrc
 COPY app/duc.cgi /var/www/html/duc.cgi
 COPY app/manual_scan.cgi /var/www/html/manual_scan.cgi
 COPY app/log.cgi /var/www/html/log.cgi
+COPY app/treemap.html app/treemap.cgi /var/www/html/
+# d3 for the treemap, served from the image so the page loads no third-party script (ISC licence).
+ADD --chmod=0644 --checksum=sha256:f2094bbf6141b359722c4fe454eb6c4b0f0e42cc10cc7af921fc158fceb86539 https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js /var/www/html/d3.min.js
 
 COPY app/startup.sh /startup.sh
 COPY app/scan.sh /scan.sh

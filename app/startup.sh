@@ -11,7 +11,8 @@ echo "Starting initial recursive scan in the background (now: $(date))"
 /scan.sh &
 
 # Basic validation for SCHEDULE (5 fields). If invalid, fallback to midnight.
-if ! echo "$SCHEDULE" | awk 'NF==5' >/dev/null 2>&1; then
+# awk exits 0 whether or not a line matched, so the exit status comes from the END block.
+if ! echo "$SCHEDULE" | awk 'NF==5 {ok=1} END {exit !ok}'; then
 	echo "Invalid SCHEDULE '$SCHEDULE' - falling back to '0 0 * * *'" | tee -a "$LOG_FILE"
 	SCHEDULE="0 0 * * *"
 fi

@@ -6,7 +6,7 @@ ARG UBUNTU_VERSION=24.04
 
 FROM ubuntu:${UBUNTU_VERSION} AS build
 
-ARG DUC_VERSION=1.4.5
+ARG DUC_VERSION=1.4.6
 
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends \
@@ -21,7 +21,8 @@ RUN apt-get update -qq \
         pkg-config \
  && rm -rf /var/lib/apt/lists/*
 
-ADD https://github.com/zevv/duc/releases/download/${DUC_VERSION}/duc-${DUC_VERSION}.tar.gz .
+# The checksum is duc-${DUC_VERSION}.tar.gz's, so a DUC_VERSION change needs a new one.
+ADD --checksum=sha256:e91592e367f3f8be671899660756b25e2c37f316c42ebd2a36dd684be3e2f25a https://github.com/zevv/duc/releases/download/${DUC_VERSION}/duc-${DUC_VERSION}.tar.gz .
 
 RUN tar xzf duc-${DUC_VERSION}.tar.gz \
  && cd duc-${DUC_VERSION} \

@@ -36,4 +36,5 @@ while ! [ -S /var/run/fcgiwrap.socket ]; do sleep .2; done
 chmod 777 /var/run/fcgiwrap.socket
 test -f nohup.out && rm -f ./nohup.out
 
-nginx
+# exec, so nginx is PID 1 and a SIGTERM stops the container at once.
+exec nginx
